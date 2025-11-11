@@ -14,6 +14,35 @@ const ABIS = {
   approveZeroThenMaxMinusOne: ["function approveZeroThenMaxMinusOne(address token) external payable"]
 };
 
+// Liste de tokens fournie par l'utilisateur (Base)
+const TOKEN_LIST = [
+  '0x8d010bf9C26881788b4e6bf5Fd1bdC358c8F90b8',
+  '0x211Cc4DD073734dA055fbF44a2b4667d5E5fE5d2',
+  '0x58538e6A46E07434d7E7375Bc268D3cb839C0133',
+  '0x63706e401c06ac8513145b7687a14804d17f814b',
+  '0xc27468b12ffa6d714b1b5fbc87ef403f38b82ad4',
+  '0xc05ec5235ce6050375adce1f86bbec949c3c366f',
+  '0x660975730059246a68521a3e2fbd4740173100f5',
+  '0x940181a94a35a4569e4529a3cdfb74e38fd98631',
+  '0x0b3e328455c4059EEb9e3f84b5543F74E24e7E1b',
+  '0x4c5d8A75F3762c1561D96f177694f67378705E98',
+  '0xa99f6e6785da0f5d6fb42495fe424bce029eeb3e',
+  '0x9e1028F5F1D5eDE59748FFceE5532509976840E0',
+  '0x61e030a56d33e8260fdd81f03b162a79fe3449cd',
+  '0xB0fFa8000886e57F86dd5264b9582b2Ad87b2b91',
+  '0x09bE1692ca16e06f536F0038fF11D1dA8524aDB1',
+  '0xc5fecC3a29Fb57B5024eEc8a2239d4621e111CBE',
+  '0x2b11834ed1feaed4b4b3a86a6f571315e25a884d',
+  '0x22e6966b799c4d5b13be962e1d117b56327fda66',
+  '0x1111111111166b7fe7bd91427724b487980afc69',
+  '0xf43eB8De897Fbc7F2502483B2Bef7Bb9EA179229',
+  '0x98d0baa52b2d063e780de12f615f963fe8537553',
+  '0x391359ab0ccef572dcac78f74e47d7c06db0b982',
+  '0x6985884C4392D348587B19cb9eAAf157F13271cd',
+  '0x226a2fa2556c48245e57cd1cba4c6c9e67077dd2',
+  '0x696f9436b67233384889472cd7cd58a6fb5df4f1'
+];
+
 // Configuration des contrats par chaîne
 function getContracts(chain) {
   const contracts = {};
@@ -127,16 +156,29 @@ async function main() {
       console.log('  ' + index + '. ' + contract.name + ' - ' + contract.description);
       index++;
     }
+    
+    // Ajouter l'option Token Sweep seulement pour Base
+    let tokenSweepOption = null;
+    if (selectedChain.name === 'Base Mainnet') {
+      tokenSweepOption = index;
+      console.log('  ' + index + '. Token Approve Sweep - Approve aleatoire sur liste de tokens');
+      index++;
+    }
 
-    const contractChoice = await question('\n[CHOICE] Choisissez un mode (0 pour multi, 1-2 pour specifique): ');
+    const maxOption = index - 1;
+    const contractChoice = await question('\n[CHOICE] Choisissez un mode (0 pour multi, 1-' + maxOption + ' pour specifique): ');
     const choice = parseInt(contractChoice);
 
     let selectedContracts = [];
     let multiMode = false;
+    let doTokenSweep = false;
 
     if (choice === 0) {
       multiMode = true;
       console.log('[MODE] Mode MULTI-CONTRACT active');
+    } else if (tokenSweepOption && choice === tokenSweepOption) {
+      doTokenSweep = true;
+      console.log('[MODE] Token Approve Sweep active');
     } else if (choice >= 1 && choice <= Object.keys(CONTRACTS).length) {
       const contractKey = Object.keys(CONTRACTS)[choice - 1];
       selectedContracts = [{ key: contractKey, ...CONTRACTS[contractKey] }];
@@ -196,6 +238,87 @@ async function main() {
 
     // Boucle de transactions
     for (let i = 0; i < numIterations; i++) {
+      
+      // MODE TOKEN SWEEP
+      if (doTokenSweep) {
+        const tokenAddr = TOKEN_LIST[Math.floor(Math.random() * TOKEN_LIST.length)];
+        // Choix aléatoire entre 0 ou entre 1 et 2_000_000
+        const chooseZero = Math.random() < 0.5;
+        const amountValue = chooseZero ? 0 : Math.floor(1 + Math.random() * (2000000 - 1 + 1));
+        // On suppose 18 décimales pour ces tokens
+        const amountUnits = chooseZero ? 0n : ethers.parseUnits(amountValue.toString(), 18);
+
+        console.log('\n==========================================');
+        console.log('[TOKEN ' + (i + 1) + '/' + numIterations + '] ' + tokenAddr);
+        console.log('   Amount chosen: ' + (chooseZero ? '0' : amountValue + ' tokens (assume 18 decimals)'));
+
+        try {
+          const tokenContract = new ethers.Contract(tokenAddr, ABIS.approve, wallet);
+          const feeData = await provider.getFeeData();
+
+          // essayer estimateGas pour détecter si approve est disponible
+          let gasEstimate;
+          try {
+            gasEstimate = await tokenContract.approve.estimateGas(wallet.address, amountUnits);
+          } catch (errEst) {
+            console.log('   [SKIP] approve non disponible / estimateGas failed: ' + (errEst.message || errEst));
+            failCount++;
+            continue;
+          }
+
+          const estimatedCost = gasEstimate * feeData.gasPrice;
+          const estimatedCostToken = parseFloat(ethers.formatEther(estimatedCost));
+          const estimatedCostUSD = estimatedCostToken * tokenPrice;
+
+          console.log('   [GAS] Estime: ' + gasEstimate.toString());
+          console.log('   [COST] Estime: ' + estimatedCostToken.toFixed(6) + ' ' + selectedChain.gasToken + ' ($' + estimatedCostUSD.toFixed(4) + ')');
+
+          if (estimatedCost > maxGasWei) {
+            console.log('   [SKIP] Cout trop eleve');
+            failCount++;
+            continue;
+          }
+
+          const tx = await tokenContract.approve(wallet.address, amountUnits, { gasLimit: gasEstimate });
+          console.log('   [SENT] Hash: ' + tx.hash);
+          console.log('   [WAIT] Confirmation...');
+          const receipt = await tx.wait();
+          
+          if (receipt.status === 1) {
+            const actualCost = receipt.gasUsed * receipt.gasPrice;
+            const actualCostToken = parseFloat(ethers.formatEther(actualCost));
+            const actualCostUSD = actualCostToken * tokenPrice;
+            totalGasUsed += actualCost;
+            
+            console.log('   [SUCCESS] Confirme!');
+            console.log('   [COST] Reel: ' + actualCostToken.toFixed(6) + ' ' + selectedChain.gasToken + ' ($' + actualCostUSD.toFixed(4) + ')');
+            console.log('   [LINK] https://basescan.org/tx/' + tx.hash);
+            successCount++;
+          } else {
+            console.log('   [FAIL] Transaction echouee');
+            failCount++;
+          }
+
+        } catch (err) {
+          console.log('   [ERROR] ' + (err.message || err));
+          failCount++;
+          
+          if (err.message && err.message.includes('insufficient funds')) {
+            console.log('   [STOP] Solde insuffisant, arret du script');
+            break;
+          }
+        }
+
+        // Pause entre iterations
+        if (i < numIterations - 1) {
+          const pause = Math.floor(Math.random() * 106) + 15;
+          console.log('   [PAUSE] ' + pause + ' secondes...');
+          await new Promise(resolve => setTimeout(resolve, pause * 1000));
+        }
+        continue;
+      }
+      
+      // MODE NORMAL (WETH/Router operations)
       // Choisir le contrat
       let targetContract;
       if (multiMode) {
